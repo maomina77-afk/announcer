@@ -2,51 +2,59 @@
 <html lang="ja">
 <head>
 <meta charset="UTF-8">
-<title>公民館アナウンス音声生成（WaveNet＋SSML自動生成）</title>
+<title>公民館アナウンス音声生成・超完全版</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   body { font-family: system-ui; margin: 0; padding: 1rem; background: #f5f5f5; }
   h1 { font-size: 1.3rem; margin-bottom: 0.5rem; }
-  .card { background: #fff; border-radius: 8px; padding: 1rem; box-shadow: 0 2px 4px rgba(0,0,0,0.08); max-width: 900px; margin: 0 auto 1rem auto; }
+  .card { background: #fff; border-radius: 8px; padding: 1rem; box-shadow: 0 2px 4px rgba(0,0,0,0.08); max-width: 960px; margin: 0 auto 1rem auto; }
   label { font-weight: 600; margin-top: 0.7rem; display: block; }
   textarea, select, input[type="number"], input[type="text"], input[type="password"] {
     width: 100%; padding: 0.5rem; box-sizing: border-box; font-size: 1rem;
   }
-  button { margin-top: 0.8rem; padding: 0.6rem 1.2rem; font-size: 1rem; border-radius: 999px; border: none; cursor: pointer; background: #1976d2; color: #fff; }
+  button { margin-top: 0.6rem; padding: 0.5rem 1.1rem; font-size: 0.95rem; border-radius: 999px; border: none; cursor: pointer; background: #1976d2; color: #fff; }
   button:disabled { background: #9e9e9e; }
   audio { width: 100%; margin-top: 0.5rem; }
   .status { margin-top: 0.4rem; font-size: 0.9rem; min-height: 1.2em; }
   .ok { color: #2e7d32; }
   .err { color: #c62828; }
-  .ssml-buttons button { margin: 0.2rem; background: #455a64; }
-  .list-item { padding: 0.6rem; border-bottom: 1px solid #ddd; }
-  .list-item button { margin-left: 0.5rem; background: #c62828; }
+  .ssml-buttons button { margin-right: 0.3rem; background: #455a64; }
+  .list-item { padding: 0.6rem; border-bottom: 1px solid #ddd; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+  .list-item span { flex: 1 1 auto; }
+  .list-item-controls { flex: 0 0 auto; }
+  .list-item-controls button { margin-left: 0.3rem; }
   .noselect { user-select: none; }
+  .template-buttons button { margin: 0.2rem 0.2rem 0 0; background: #00796b; }
 </style>
 </head>
 <body>
 
 <div class="card">
-  <h1>公民館アナウンス音声生成（WaveNet＋SSML自動生成）</h1>
+  <h1>公民館アナウンス音声生成・超完全版</h1>
 
   <!-- APIキー（非表示・コピー不可・暗号化保存） -->
   <label>Google Cloud API キー（非表示）</label>
   <input type="password" id="apiKey" class="noselect" placeholder="APIキーを入力（●●●で表示）">
-
   <button onclick="saveApiKey()">APIキーを保存</button>
   <div id="apiStatus" class="status"></div>
 
-  <label>アナウンス文章（通常モード）</label>
-  <textarea id="text" placeholder="例）本日はご利用ありがとうございます。まもなく閉館時間です。"></textarea>
+  <!-- CSV テンプレ読み込み -->
+  <label>テンプレCSVファイル読み込み</label>
+  <input type="file" id="csvFile" accept=".csv">
+  <div class="template-buttons" id="templateButtons"></div>
 
-  <label>SSML（自動生成モード）</label>
+  <label>アナウンス文章（編集用）</label>
+  <textarea id="text" placeholder="テンプレボタンや手入力で文章を編集してください。"></textarea>
+
+  <label>SSML（自動生成＋部分選択対応）</label>
   <textarea id="ssml" placeholder="<speak>〜</speak> が自動生成されます"></textarea>
 
   <div class="ssml-buttons">
-    <button onclick="wrapSSML('slow')">ゆっくり読む</button>
-    <button onclick="wrapSSML('low')">低めの声</button>
-    <button onclick="wrapSSML('pause')">ポーズを入れる</button>
-    <button onclick="wrapSSML('strong')">強調する</button>
+    <button onclick="applySSMLToSelection('slow')">選択部分をゆっくり</button>
+    <button onclick="applySSMLToSelection('low')">選択部分を低め</button>
+    <button onclick="applySSMLToSelection('strong')">選択部分を強調</button>
+    <button onclick="insertBreak()">カーソル位置にポーズ</button>
+    <button onclick="wrapAllText()">全文をSSML化</button>
   </div>
 
   <label>保存名</label>
@@ -68,7 +76,10 @@
     </optgroup>
   </select>
 
-  <button id="generateBtn">音声を生成</button>
+  <label>音量調整（dB）※音割れ防止のため -3〜+3 推奨</label>
+  <input type="number" id="volumeGain" step="0.5" min="-6" max="6" value="0">
+
+  <button id="generateBtn">音声を生成して保存</button>
   <div id="status" class="status"></div>
 
   <audio id="player" controls></audio>
@@ -76,7 +87,8 @@
 </div>
 
 <div class="card">
-  <h2>保存した音声一覧</h2>
+  <h2>保存した音声一覧（シナリオ再生対応）</h2>
+  <button onclick="playScenario()">選択した音声を連続再生</button>
   <div id="savedList"></div>
 </div>
 
@@ -106,29 +118,100 @@ function loadApiKey() {
 loadApiKey();
 
 /* ------------------------------
-   SSML 自動生成
+   CSV テンプレ読み込み
 ------------------------------ */
-function wrapSSML(type) {
-  const text = document.getElementById("text").value.trim();
-  if (!text) return alert("文章を入力してください。");
+document.getElementById("csvFile").addEventListener("change", function(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(ev) {
+    const text = ev.target.result;
+    parseCSVTemplates(text);
+  };
+  reader.readAsText(file, "UTF-8");
+});
 
-  let ssml = "<speak>";
+function parseCSVTemplates(csvText) {
+  const lines = csvText.split(/\r?\n/).filter(l => l.trim() !== "");
+  if (lines.length < 2) return;
+  const header = lines[0].split(",");
+  const nameIndex = header.indexOf("name");
+  const textIndex = header.indexOf("text");
+  if (nameIndex === -1 || textIndex === -1) {
+    alert("CSVに name,text のヘッダが必要です。");
+    return;
+  }
+  const buttonsDiv = document.getElementById("templateButtons");
+  buttonsDiv.innerHTML = "";
+  for (let i = 1; i < lines.length; i++) {
+    const cols = lines[i].split(",");
+    if (cols.length <= Math.max(nameIndex, textIndex)) continue;
+    const name = cols[nameIndex].trim();
+    const text = cols[textIndex].trim();
+    if (!name || !text) continue;
+    const btn = document.createElement("button");
+    btn.textContent = name;
+    btn.onclick = () => {
+      document.getElementById("text").value = text;
+    };
+    buttonsDiv.appendChild(btn);
+  }
+}
 
+/* ------------------------------
+   SSML 部分選択対応
+------------------------------ */
+function getSelectionRange(textarea) {
+  return {
+    start: textarea.selectionStart,
+    end: textarea.selectionEnd
+  };
+}
+
+function applySSMLToSelection(type) {
+  const ta = document.getElementById("text");
+  const val = ta.value;
+  const sel = getSelectionRange(ta);
+  if (sel.start === sel.end) {
+    alert("SSMLを適用したい部分を選択してください。");
+    return;
+  }
+  const before = val.slice(0, sel.start);
+  const target = val.slice(sel.start, sel.end);
+  const after = val.slice(sel.end);
+
+  let wrapped = target;
   if (type === "slow") {
-    ssml += `<prosody rate="85%">${text}</prosody>`;
-  }
-  if (type === "low") {
-    ssml += `<prosody pitch="-4st">${text}</prosody>`;
-  }
-  if (type === "pause") {
-    ssml += `${text}<break time="600ms"/>`;
-  }
-  if (type === "strong") {
-    ssml += `<emphasis level="strong">${text}</emphasis>`;
+    wrapped = `<prosody rate="85%">${target}</prosody>`;
+  } else if (type === "low") {
+    wrapped = `<prosody pitch="-4st">${target}</prosody>`;
+  } else if (type === "strong") {
+    wrapped = `<emphasis level="strong">${target}</emphasis>`;
   }
 
-  ssml += "</speak>";
-  document.getElementById("ssml").value = ssml;
+  const newText = before + wrapped + after;
+  document.getElementById("text").value = newText;
+  document.getElementById("ssml").value = `<speak>${newText}</speak>`;
+}
+
+function insertBreak() {
+  const ta = document.getElementById("text");
+  const val = ta.value;
+  const sel = getSelectionRange(ta);
+  const before = val.slice(0, sel.start);
+  const after = val.slice(sel.start);
+  const newText = before + `<break time="600ms"/>` + after;
+  document.getElementById("text").value = newText;
+  document.getElementById("ssml").value = `<speak>${newText}</speak>`;
+}
+
+function wrapAllText() {
+  const text = document.getElementById("text").value.trim();
+  if (!text) {
+    alert("文章を入力してください。");
+    return;
+  }
+  document.getElementById("ssml").value = `<speak>${text}</speak>`;
 }
 
 /* ------------------------------
@@ -142,11 +225,24 @@ function loadSavedList() {
   items.forEach((item, index) => {
     const div = document.createElement("div");
     div.className = "list-item";
-    div.innerHTML = `
-      <strong>${item.name}</strong><br>
-      <button onclick="playSaved(${index})">再生</button>
-      <button onclick="deleteSaved(${index})">削除</button>
-    `;
+    const span = document.createElement("span");
+    span.textContent = item.name;
+    const controls = document.createElement("div");
+    controls.className = "list-item-controls";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.dataset.index = index;
+    const playBtn = document.createElement("button");
+    playBtn.textContent = "再生";
+    playBtn.onclick = () => playSaved(index);
+    const delBtn = document.createElement("button");
+    delBtn.textContent = "削除";
+    delBtn.onclick = () => deleteSaved(index);
+    controls.appendChild(checkbox);
+    controls.appendChild(playBtn);
+    controls.appendChild(delBtn);
+    div.appendChild(span);
+    div.appendChild(controls);
     list.appendChild(div);
   });
 }
@@ -167,7 +263,45 @@ function deleteSaved(index) {
 }
 
 /* ------------------------------
-   音声生成
+   シナリオ連続再生
+------------------------------ */
+function playScenario() {
+  const list = document.getElementById("savedList");
+  const checkboxes = list.querySelectorAll("input[type='checkbox']");
+  const indices = [];
+  checkboxes.forEach(cb => {
+    if (cb.checked) indices.push(parseInt(cb.dataset.index, 10));
+  });
+  if (indices.length === 0) {
+    alert("連続再生する音声をチェックしてください。");
+    return;
+  }
+  const items = JSON.parse(localStorage.getItem("ttsSaved") || "[]");
+  const audioEl = document.getElementById("player");
+  let current = 0;
+
+  function playNext() {
+    if (current >= indices.length) return;
+    const idx = indices[current];
+    audioEl.src = items[idx].url;
+    audioEl.play();
+  }
+
+  audioEl.onended = function() {
+    current++;
+    if (current < indices.length) {
+      playNext();
+    } else {
+      audioEl.onended = null;
+    }
+  };
+
+  current = 0;
+  playNext();
+}
+
+/* ------------------------------
+   音声生成（音量正規化パラメータ付き）
 ------------------------------ */
 async function synthesize() {
   const encrypted = localStorage.getItem("ttsApiKey");
@@ -180,6 +314,7 @@ async function synthesize() {
   const ssml = document.getElementById("ssml").value.trim();
   const saveName = document.getElementById("saveName").value.trim();
   const voiceName = document.getElementById("voice").value;
+  const volumeGain = parseFloat(document.getElementById("volumeGain").value) || 0;
 
   const statusEl = document.getElementById("status");
   const btn = document.getElementById("generateBtn");
@@ -187,7 +322,7 @@ async function synthesize() {
   const dl = document.getElementById("downloadLink");
 
   if (!ssml) {
-    statusEl.textContent = "SSML が空です。自動生成ボタンを使ってください。";
+    statusEl.textContent = "SSML が空です。全文SSML化ボタンや部分SSMLボタンを使ってください。";
     statusEl.className = "status err";
     return;
   }
@@ -204,7 +339,7 @@ async function synthesize() {
     const body = {
       input: { ssml },
       voice: { languageCode: "ja-JP", name: voiceName },
-      audioConfig: { audioEncoding: "MP3" }
+      audioConfig: { audioEncoding: "MP3", volumeGainDb: volumeGain }
     };
 
     const res = await fetch(
@@ -231,7 +366,7 @@ async function synthesize() {
 
     loadSavedList();
 
-    statusEl.textContent = "生成して保存しました。";
+    statusEl.textContent = "生成して保存しました。音量はスマホ側で 60〜70% を目安にしてください。";
     statusEl.className = "status ok";
   } catch (e) {
     statusEl.textContent = "エラー: " + e.message;
